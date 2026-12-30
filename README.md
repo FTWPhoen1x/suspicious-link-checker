@@ -116,3 +116,7 @@ python3 tests/test_deep_entry.py
 - Google Safe Browsing / VirusTotal 尚未使用真实 key 做完整联调，仅完成了三态与无 key 流程验证。
 - 企业 MITM / 自签证书环境下 TLS 检查可能产生自签或域名不匹配误报。
 - RDAP、TLS、情报源均受 30 秒全局预算约束；超时或失败时会降级为 `error`/`skipped`，不会编造结论。
+
+## 关于评测集
+
+`tests/eval_key_*.csv` 是公开答案，用于复现基线；如果需要盲测，请另建一套不可见的题库。
