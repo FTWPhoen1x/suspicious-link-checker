@@ -102,6 +102,24 @@ def main():
         assert not any("TLS" in x for x in r["reasons"]), r["reasons"]
         print("PASS 3 http → tls skipped，reasons 无 TLS 句子")
 
+        # ---- 5) 跳转 15 秒子预算：传给 follow_redirects 的 deadline 是 now+15，后续仍用 30 秒全局预算 ----
+        captured = {}
+        def fake_follow(u, deadline=None):
+            captured["redirect_deadline"] = deadline
+            return u, [u], "检测总耗时超过 30 秒预算，已停止"
+        def fake_intel(u, deadline=None):
+            captured["intel_deadline"] = deadline
+            return {"google_safe_browsing": {"status": "skipped"}, "virustotal": {"status": "skipped"}}
+        c.follow_redirects = fake_follow
+        c.query_intel = fake_intel
+        t0 = time.monotonic()
+        r = c.analyze("https://www.microsoft.com/")
+        assert 14.0 <= captured["redirect_deadline"] - t0 <= 16.0, captured
+        assert captured["intel_deadline"] - captured["redirect_deadline"] >= 10.0, captured
+        joined = " ".join(r["reasons"])
+        assert "跳转阶段超过 15 秒子预算，已停止（后续步骤仍会继续）" in joined, r["reasons"]
+        print("PASS 5 跳转 15 秒子预算生效且后续步骤继续：", r["reasons"])
+
         # 恢复真实函数，验证全局预算逻辑
         c.follow_redirects, c.query_intel, c.query_domain_age, c.query_tls = orig
 

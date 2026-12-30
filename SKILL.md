@@ -11,7 +11,7 @@ description: "检查单个 URL 是否可疑或危险（钓鱼、诈骗、短链�
 ## 当前实现阶段
 
 阶段 12 已实现：**步骤 1 URL 规范化 + 步骤 2 手动跟随跳转（含协议白名单） + 步骤 3 Google Safe Browsing / VirusTotal 情报查询（三态） + 步骤 4 静态可疑特征 + 参考信号 + 5 档判级 `static_verdict()` + 步骤 5 RDAP 域名年龄检查 + 步骤 6 TLS 证书检查（含代理降级） + 步骤 7 本地黑名单源 OpenPhish（只读缓存） + 固定输出结构**；另有独立可选的**深度档渲染脚本 `scripts/deep_scan.py`**（不进默认 `analyze()` 流程）。
-- **全流程统一预算 30 秒（含跳转、情报、RDAP、TLS）**：`analyze()` 入口设全局 `deadline`（`GLOBAL_BUDGET_SEC = 30`），后续步骤共享剩余时间；各请求 timeout = `min(单步上限, 剩余预算)`；剩余 ≤1 秒时该步骤直接返回 `{"status": "skipped"}`，`reasons` 不写该步骤的任何结论。
+- **全流程统一预算 30 秒（含跳转、情报、RDAP、TLS）**：`analyze()` 入口设全局 `deadline`（`GLOBAL_BUDGET_SEC = 30`），其中跳转阶段单独设子预算 `REDIRECT_SUBBUDGET_SEC = 15` 秒（`min(全局 deadline, now + 15s)`）；后续步骤共享全局剩余时间；各请求 timeout = `min(单步上限, 剩余预算)`；剩余 ≤1 秒时该步骤直接返回 `{"status": "skipped"}`，`reasons` 不写该步骤的任何结论。
 - `checks.static.命中的可疑特征` **只保留纯离线规则**（可复现、不联网）；域名年龄、TLS 证书等联网证据分别放在 `checks.domain_age` / `checks.tls`，但仍参与打分和 verdict（内部 `risk_score`）。
 `checks.domain_age` 为三态对象：`{"status": "skipped"}`（没查，例如主机名是 IP 或解析不出注册域）/ `{"status": "error"}`（查了但失败/404/429/超时/该后缀无 RDAP）/ `{"status": "ok", "registration_date": "YYYY-MM-DD", "age_days": N}`。
 `checks.intel` 同时包含 `google_safe_browsing` 与 `virustotal` 两项，每项为三态对象：`{"status": "skipped"}`（未配 key、未发请求）/ `{"status": "error"}`（请求了但失败/404/429/超时）/ `{"status": "ok", ...}`（请求成功有数据）。
@@ -114,13 +114,13 @@ python3 scripts/check_link.py "<url>"
 - 用 `http.client` 手动跟随 3xx（301/302/303/307/308）的 `Location`，不用库的自动跟随，逐跳记录；`Location` 按当前地址解析为绝对地址并去掉 `#` 片段。
 - 协议白名单（先检查协议、再发请求）：起始地址和每一跳的目标协议只允许 `http` / `https`。其他协议（`javascript:` `data:` `file:` `gopher:` `ftp:` 等）立即停止、不发请求，`final_url` 保持当前地址，`error` 写“跳转目标协议不受支持：<scheme>”。3xx 响应 `Location` 为空或无法解析也按停止处理（错误写明“跳转响应缺少 Location，已停止”或“跳转目标无法解析，已停止”）。
 - `checks.redirects` 按顺序记录完整跳转链（含起始地址）；`final_url` 为停止时的地址。没有跳转时两者都是规范化后的起始地址。
-- 全流程上限 30 秒，从 `analyze()` 入口开始计时，`follow_redirects()` 使用同一个全局 deadline；单次请求 timeout = `min(8, 剩余预算)`；剩余预算 ≤ 1 秒即停止。
+- 全流程上限 30 秒，从 `analyze()` 入口开始计时；跳转阶段单独切出 15 秒子预算（`REDIRECT_SUBBUDGET_SEC = 15`，`redirect_deadline = min(全局 deadline, now + 15s)`），`follow_redirects()` 使用该子预算 deadline；单次请求 timeout = `min(8, 剩余子预算)`；剩余预算 ≤ 1 秒即停止。子预算耗尽时错误为“跳转阶段超过 15 秒子预算，已停止（后续步骤仍会继续）”，`redirects` / `final_url` 按当前地址记录，后续情报/RDAP/TLS/feeds/静态检查继续使用全局 deadline 剩余时间；只有全局预算耗尽才是“检测总耗时超过 30 秒预算，已停止”。
 - 跳数上限 5：已跟随 5 跳后若仍要求跳转就停止，`final_url` 记当前地址，`error` 为“跳转次数超过上限”。
 - 成环检测：已访问地址集合命中重复立即停止并返回错误（“检测到跳转成环，已停止”）。
 - 重试只针对超时、连接被重置，每跳最多重试 1 次；域名不存在、连接被拒、证书错误等秒回错误不重试。
 - 内网保护：每一跳的目标主机（含起始地址，域名先解析出的全部地址）若属于 127.0.0.0/8、10/8、172.16/12、192.168/16、169.254/16、0.0.0.0/8、::1、fc00::/7，立即停止、不发请求，错误为“目标为内网地址，已中止（解析到 <IP>）”（取不到解析 IP 时退回“目标为内网地址，已中止”）。
 - IP 直连跳过跳转：规范化后主机名是 IPv4/IPv6 字面量（静态必命中高权重「IP 直连」）时不调用 `follow_redirects`，直接 `final_url = normalized`、`redirects = [normalized]`，`reasons` 记「跳转跟随已跳过：IP 直连目标」；其余情报/RDAP/TLS/feeds/静态检查照常。
-- 代理降级：直连因网络错误全部失败后，读取环境变量 `HTTPS_PROXY` / `HTTP_PROXY`（含小写）再试一次；仍受 30 秒总预算和以上所有规则约束。用了代理会在 `reasons` 里注明。
+- 代理降级：直连因网络错误全部失败后，读取环境变量 `HTTPS_PROXY` / `HTTP_PROXY`（含小写）再试一次；仍受跳转 15 秒子预算和以上所有规则约束。用了代理会在 `reasons` 里注明。
 - 只读响应头，不下载正文：优先 `HEAD`，返回 405/501 才退回 `GET` 并在读完响应头后立即断开；User-Agent 为 `SuspiciousLinkChecker/0.1 (link-safety-check; header-only probe)`。
 
 ## 步骤 4：静态可疑特征规则（已实现，不联网/不做 DNS/不跟随跳转）

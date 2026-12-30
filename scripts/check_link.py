@@ -69,6 +69,7 @@ def _is_fullwidth_punct(ch: str) -> bool:
 
 # ---- 步骤 2：跟随跳转 ----
 REDIRECT_LIMIT = 5              # 跳数上限
+REDIRECT_SUBBUDGET_SEC = 15.0   # 跳转阶段子预算（从全流程总预算中单独切出）
 GLOBAL_BUDGET_SEC = 30.0        # 全流程总预算（含跳转、情报、RDAP、TLS），在 analyze() 入口计时
 TOTAL_BUDGET_SEC = GLOBAL_BUDGET_SEC  # 兼容旧引用
 REQUEST_TIMEOUT_SEC = 8.0       # 单次请求 timeout 上限
@@ -381,8 +382,19 @@ def _probe_once(target, timeout, proxy=None):
     }
     try:
         for method in ("HEAD", "GET"):
-            conn = _make_conn(scheme, host, port, timeout, proxy)
+            # socket.create_connection 会依次尝试 getaddrinfo 返回的每个地址，
+            # 每个地址各用一次 timeout；这里把单次请求 timeout 分摊到各地址，
+            # 避免多 IP 站点把 8 秒请求拖成几十秒、吃穿全流程预算。
+            if proxy:
+                conn_timeout = timeout
+            else:
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                conn_timeout = max(0.1, timeout / max(1, len(infos)))
+            conn = _make_conn(scheme, host, port, conn_timeout, proxy)
             try:
+                conn.connect()
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
                 conn.request(method, req_path, headers=headers)
                 resp = conn.getresponse()  # 只解析状态行和响应头，不读正文
                 status = resp.status
@@ -2114,7 +2126,11 @@ def analyze(url: str) -> dict:
         redirect_error = None
         redirect_skip_note = "跳转跟随已跳过：IP 直连目标"
     else:
-        final_url, redirects, redirect_error = follow_redirects(normalized, deadline=deadline)
+        redirect_deadline = min(deadline, time.monotonic() + REDIRECT_SUBBUDGET_SEC)
+        final_url, redirects, redirect_error = follow_redirects(normalized, deadline=redirect_deadline)
+        if (redirect_error == "检测总耗时超过 30 秒预算，已停止"
+                and redirect_deadline < deadline):
+            redirect_error = "跳转阶段超过 %.0f 秒子预算，已停止（后续步骤仍会继续）" % REDIRECT_SUBBUDGET_SEC
     transport_note = get_transport_note()
     intel = query_intel(final_url, deadline=deadline)
     domain_age = query_domain_age(final_url, deadline=deadline)
