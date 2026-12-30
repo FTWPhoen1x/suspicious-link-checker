@@ -1554,11 +1554,13 @@ def check_static(url: str):
 
 
 def static_verdict(score: int, high_count: int, official: bool = False,
-                   http_plain: bool = False, https_downgrade: bool = False) -> str:
+                   http_plain: bool = False, https_downgrade: bool = False,
+                   serious_count: int = 0) -> str:
     """静态特征 → 5 档 verdict 的唯一判定入口（run_static_eval.py 也调用这里）。
 
     判定顺序（固定）：
-      1. 官方域名分支优先：score==0 且非明文 http → safe；否则 info（官方域名不进 suspicious 判定）
+      1. 官方域名分支优先：非明文 http 且权重>=2 的命中条数 serious_count==0 → safe；
+         否则 info（官方域名不进 suspicious 判定）
       2. high_count >= 1 且总分 >= 3 → suspicious
       3. 总分 >= 4 → suspicious
       4. 总分 >= 3 或 http_plain → info
@@ -1568,7 +1570,7 @@ def static_verdict(score: int, high_count: int, official: bool = False,
     dangerous 只由情报源或硬证据给出；静态特征不会给出 dangerous。
     """
     if official:
-        if score == 0 and not http_plain:
+        if serious_count == 0 and not http_plain:
             return "safe"
         return "info"
     if high_count >= 1 and score >= 3:
@@ -1594,7 +1596,8 @@ def evaluate_static(url: str) -> dict:
     reasons = [reason for _, (_, _, reason) in ordered]
     verdict = static_verdict(score, high_count,
                              official=is_official_url(normalized),
-                             http_plain=is_http_plain(normalized))
+                             http_plain=is_http_plain(normalized),
+                             serious_count=sum(1 for w, _hit, _reason in items if w >= 2))
     return {
         "url": url, "normalized_url": normalized, "verdict": verdict, "score": score,
         "hits": hits, "reasons": reasons, "references": references,
@@ -2162,8 +2165,8 @@ def analyze(url: str) -> dict:
                 2,
                 "TLS 使用自签证书（签发者：%s），无法确认站点身份。" % (tls.get("issuer") or "未知"),
             ))
-        if isinstance(days_left, int) and not expired and 0 <= days_left < 30:
-            network_entries.append((1, "TLS 证书剩余有效期不足 30 天（剩余 %d 天）。" % days_left))
+        if isinstance(days_left, int) and not expired and 0 <= days_left < 7:
+            network_entries.append((1, "TLS 证书剩余有效期不足 7 天（剩余 %d 天）。" % days_left))
     elif isinstance(tls, dict) and tls.get("status") == "error":
         network_entries.append((
             0,
@@ -2204,12 +2207,14 @@ def analyze(url: str) -> dict:
     risk_score = (sum(w for w, _i, _r in combined if w >= 2)
                   + min(sum(1 for w, _i, _r in combined if w == 1), 2))
     risk_high = sum(1 for w, _i, _r in combined if w >= 3)
+    risk_serious = sum(1 for w, _i, _r in combined if w >= 2)
     network_points = sum(w for w, _r in network_entries if w > 0)
     score_word = "综合特征总分" if network_points > 0 else "静态特征总分"
 
     # 步骤 5 汇总：静态+联网证据走 static_verdict（5 档）；情报命中可直接给 dangerous / suspicious
     static_v = static_verdict(risk_score, risk_high, official=official,
-                              http_plain=http_plain, https_downgrade=downgrade)
+                              http_plain=http_plain, https_downgrade=downgrade,
+                              serious_count=risk_serious)
     # 官方域名仅因 HTTPS→HTTP 降级得 2 分且无其它静态信号时，避免被归入 info/suspicious；
     # 保守记为 unknown（仍有降级说明在 reasons）。
     if official and downgrade and static_v == "info" and static_score == 0 and risk_high == 0 and risk_score <= 2:

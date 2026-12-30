@@ -35,6 +35,8 @@ def main():
     orig_urlopen = c.urllib.request.urlopen
     orig_follow = c.follow_redirects
     orig_tls = c.query_tls
+    orig_load_config = c._load_config
+    c._load_config = lambda: {}  # 隔离本机 config.json 中的真实 key
     c.query_tls = lambda u, deadline=None: {"status": "skipped"}  # 隔离真实 TLS 连接
 
     # ---- 1) 聚合断言：短链 + 明文 http + https 降级 + 情报命中 ----
@@ -145,6 +147,7 @@ def main():
     c.urllib.request.urlopen = orig_urlopen
     c.follow_redirects = orig_follow
     c.query_tls = orig_tls
+    c._load_config = orig_load_config
     reset_env()
     print("ALL ASSERTIONS PASSED")
 

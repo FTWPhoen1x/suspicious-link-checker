@@ -158,8 +158,8 @@ python3 scripts/check_link.py "<url>"
 - **官方域名整条跳过诱骗词判定**：`_is_official_host` 命中的官方域名不参与主机名诱骗词、路径/查询诱骗词和弱诱骗词计分（官方域名走正向证据分支，诱骗词只用于非官方域名；避免 `paypal.com/us/signin` 等官方登录页被误伤）。
 - 注册域计算内置常见多级后缀表（`.com.cn .net.cn .gov.cn .edu.cn .org.cn .gov.uk .edu.cn .co.uk .co.jp .com.au .com.hk .com.tw .nhs.uk .police.uk .sch.uk` 等 80 余项，见脚本 `_TWO_LEVEL_SUFFIXES`），先剥离开头 `www.` 再取 eTLD+1：`www.icbc.com.cn → icbc.com.cn`，`www.gov.cn → gov.cn`，`www.nhs.uk → nhs.uk`；注册域算错视为 bug。
 - 随机域名判定（`_looks_random_label`）：仅“无元音 / 数字占比过高（>50%）/ 连续辅音 ≥5”才记，含可读单词或年份（如 `small-blog-2021`）不计。非官方域名命中时计 中(2) 分（hit「疑似随机生成域名」）；`checks.references` 仍保留该参考描述，不冲突；官方域名不计分。
-- **`static_verdict(score, high_count, official=False, http_plain=False, https_downgrade=False)` 是唯一的静态判级入口**（`analyze()` 与 `tests/run_static_eval.py` 均调用它，不允许出现两份逻辑），判定顺序固定：
-  1. `official`（官方域名名单命中）分支优先：总分 0 且非明文 HTTP → `safe`；否则 `info`（官方域名不进 suspicious 判定）；
+- **`static_verdict(score, high_count, official=False, http_plain=False, https_downgrade=False, serious_count=0)` 是唯一的静态判级入口**（`analyze()` 与 `tests/run_static_eval.py` 均调用它，不允许出现两份逻辑），判定顺序固定：
+  1. `official`（官方域名名单命中）分支优先：非明文 HTTP 且权重 ≥2 的命中条数 `serious_count == 0` → `safe`（低权重 1~2 分不再降级，理由照写）；否则 `info`（官方域名不进 suspicious 判定）；
   2. 高权重计数 ≥1 且总分 ≥3 → `suspicious`；
   3. 总分 ≥4 → `suspicious`；
   4. 总分 ≥3 或 `http_plain` → `info`；
@@ -175,7 +175,7 @@ python3 scripts/check_link.py "<url>"
 - `http://` 明文 → `info` 级信号“未使用 HTTPS，传输不加密”。
 - HTTPS 起步、跳转降级到 HTTP → 记 中(2) 分联网证据（不短路），`reasons` 保留「起始为 HTTPS 但跳转降级为 HTTP，传输可能被劫持。」；需结合其它证据按 `static_verdict` 总分规则定档。
 - 端口与协议错配（`http:443` / `https:80`）→ 低权重异常 1 分。
-- TLS 证书检查（联网步骤，见步骤 6）：证书过期、域名不匹配、自签、剩余有效期不足 30 天分别计分，写入独立的 `checks.tls`，不进入 `checks.static`；静态评测不联网、不触发。
+- TLS 证书检查（联网步骤，见步骤 6）：证书过期、域名不匹配、自签、剩余有效期不足 7 天分别计分，写入独立的 `checks.tls`，不进入 `checks.static`；静态评测不联网、不触发。
 
 ### 参考信号（reference signals，不计分、不影响 verdict）
 
@@ -237,7 +237,7 @@ python3 scripts/check_link.py "<url>"
   - 证书已过期（`days_left < 0`）→ 高(3)；
   - 证书域名与主机不匹配（`hostname_match == false`）→ 高(3)；
   - 自签证书（`self_signed == true`）→ 中(2)；
-  - 剩余有效期 `< 30` 天且未过期 → 低(1)；
+  - 剩余有效期 `< 7` 天且未过期 → 低(1)（文案「剩余有效期不足 7 天（剩余 N 天）」）；
   - 握手失败（非证书原因）→ 不加分，只在 `reasons` 写说明。
 - 超时 5 秒（`min(5 秒, 全局剩余预算)`），受全流程 30 秒上限约束；任何失败只降级，不中断其它步骤。
 - **代理策略与 `follow_redirects` 对齐**：先直连；网络类失败后读 `HTTPS_PROXY` / `HTTP_PROXY`（含小写），经 HTTP CONNECT 隧道重试一次（`http.client.HTTPSConnection` + `set_tunnel` + `ssl` context，从 `conn.sock.getpeercert()` 取证书）；仍失败则返回 `error`。证书校验类错误（过期/自签/域名不匹配）不触发代理。校验失败后的“未校验证书重拉”走同一路径（直连或代理）。

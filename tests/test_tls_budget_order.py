@@ -75,6 +75,21 @@ def main():
             assert r["checks"]["static"]["命中的可疑特征"] == [], r["checks"]["static"]
             print("PASS 3 %s：%s | %s" % (label, r["verdict"], needle))
 
+        # ---- 3b) TLS 剩余有效期阈值 30→7：20 天不再加分；5 天记低(1)且官方域名仍 safe ----
+        stub_net(tls=dict(base_tls, days_left=20))
+        r = c.analyze("https://www.microsoft.com/")
+        joined = " ".join(r["reasons"])
+        assert "剩余有效期不足" not in joined, r["reasons"]
+        assert r["verdict"] == "safe", (r["verdict"], r["reasons"])
+        print("PASS 3b 剩余 20 天不再加分，官方域名 safe：", r["verdict"])
+
+        stub_net(tls=dict(base_tls, days_left=5))
+        r = c.analyze("https://www.microsoft.com/")
+        joined = " ".join(r["reasons"])
+        assert "TLS 证书剩余有效期不足 7 天（剩余 5 天）" in joined, r["reasons"]
+        assert r["verdict"] == "safe", (r["verdict"], r["reasons"])
+        print("PASS 3b 官方域名 + 仅低权重 1 分 → 仍 safe：", r["verdict"], "|", joined)
+
         stub_net(tls={"status": "error", "reason": "连接被拒绝"})
         r = c.analyze("https://example.com/")
         joined = " ".join(r["reasons"])

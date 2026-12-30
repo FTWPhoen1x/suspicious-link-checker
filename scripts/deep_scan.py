@@ -287,6 +287,15 @@ def scan_deep(url: str, timeout: float = 120.0):
                 waited_ms = int((time.monotonic() - nav_started) * 1000)
                 if state["blocked"]:
                     return {"status": "error", "reason": state["blocked_reason"]}
+                if time.monotonic() - started > timeout:
+                    return {
+                        "status": "error",
+                        "reason": "深度档超过 %.0f 秒硬上限，已强制关闭浏览器" % timeout,
+                        "rendered": True,
+                        "waited_ms": int((time.monotonic() - started) * 1000),
+                        "final_url": state.get("current_url", normalized),
+                        "note": "超时截断，未填表、未点击、未提交",
+                    }
                 deep = _extract_from_page(page)
                 deep["waited_ms"] = waited_ms
                 if time.monotonic() - started > timeout:
@@ -355,12 +364,14 @@ def score_deep(deep_obj, base_url):
     reasons.extend(r for _, r in weighted)
     score = sum(w for w, _ in weighted if w > 0)
     high_count = sum(1 for w, _ in weighted if w >= 3)
+    serious_count = sum(1 for w, _ in weighted if w >= 2)
     try:
         official = cl.is_official_url(base_url)
         http_plain = cl.is_http_plain(base_url)
     except Exception:
         official, http_plain = False, False
-    verdict = cl.static_verdict(score, high_count, official=official, http_plain=http_plain)
+    verdict = cl.static_verdict(score, high_count, official=official,
+                                http_plain=http_plain, serious_count=serious_count)
     if score > 0:
         reasons.append("深度档综合风险分 %d 分，判定为 %s。" % (score, verdict))
     else:

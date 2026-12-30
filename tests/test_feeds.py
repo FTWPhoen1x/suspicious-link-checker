@@ -14,7 +14,10 @@ import check_link as c
 def main():
     orig_home = os.environ.get("HOME")
     orig = (c.follow_redirects, c.query_intel, c.query_domain_age, c.query_tls, c.urllib.request.urlopen)
+    orig_feed_cache_path = c._feed_cache_path
     tmp = tempfile.mkdtemp(prefix="slc_feed_test_")
+    feed_path = Path(tmp) / "feed_openphish.txt"
+    c._feed_cache_path = lambda: feed_path
     os.environ["HOME"] = tmp
     try:
         c.follow_redirects = lambda u, deadline=None: (u, [u], None)
@@ -69,6 +72,7 @@ def main():
         print("PASS 4 同 host 不同路径 → host 命中记中(2)：", r["verdict"])
     finally:
         c.follow_redirects, c.query_intel, c.query_domain_age, c.query_tls, c.urllib.request.urlopen = orig
+        c._feed_cache_path = orig_feed_cache_path
         if orig_home is None:
             os.environ.pop("HOME", None)
         else:
